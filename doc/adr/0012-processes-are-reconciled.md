@@ -965,6 +965,95 @@ clock (`core.EVIDENCE_TIME_KEY`), so on both real cycles `data_approved` carries
 than the `approval_requested` that asked for it — the approval mail's own `Date` header predates
 our request. Sorting by `epoch` renders the process running backwards. There is a check for it.
 
+### Amendment: a conversation is a channel, not a stage kind (2026-12-08)
+
+**The ask.** Put an agent and a Telegram topic between the owner and the reconciler — for *any*
+process, not only the invoice. A human should be able to see a draft, say what is wrong in their
+own words, see it corrected, and approve, without the shape of the answer being fixed in advance.
+
+The floor this builds on landed the same day: expenses are typed into the approval reply as
+`description | amount` rows and read by `lines.from_reply` off the `thread_replies` the gate's
+finder records (open question 8, below). That is the proof that the *data* half needs nothing new.
+What it does not give is free text, and it does not give a second channel.
+
+**What decides the shape is cadence, not the trip-wires.**
+
+This is a batch tier: the Kopf timer fires hourly, and a run is a pure function of what is
+recorded. A conversation is interactive — a human who types a correction expects the redraft in
+seconds, not at the top of the next hour. Round-numbering milestones so `core` could re-ask would
+satisfy the stage machinery and *still* turn once an hour, so the change that looks obvious does
+not actually buy the behaviour being asked for.
+
+So: **a conversation is its own record, driven by its own component at its own cadence, and the
+reconciler `await`s its outcome.** Turns accumulate as recorded facts — which is what
+`thread_replies` already is, generalised — the driver redrafts at conversation speed, and the
+stage machinery is untouched. One stage, one milestone, as before. Trip-wire 1 is not tripped,
+because no third kind of stage appears. Trip-wire 8 is not tripped, because nothing branches.
+
+**The seam, stated so it cannot rot:** the conversation driver writes *turns*, the reconciler
+writes *milestones*, and neither writes the other's. Two components acting on one cycle is exactly
+the second-writer failure this ADR forbids everywhere else; disjoint records are the only thing
+keeping it honest.
+
+**Four capabilities, all generic — none of them invoice-shaped:**
+
+1. **A human port** — `tell(...)` / `ask(...)`, with the channel bound at wiring time. A process
+   says *ask the human this*; whether that is Gmail or Telegram is a `Services` choice. Naming the
+   channel in the YAML would make every definition edit when a channel changes, which is the same
+   mistake as hardcoding an event name in framework code.
+2. **Push-evidence ingestion** — the inbound half; see trip-wire 7 below.
+3. **Structured extraction** — `classify` answers yes/no today. `extract` reads a message into a
+   shape the stage declares in its own `signal` block, opaque to `core` exactly as the rest of a
+   signal already is. That *is* the agent. It is not a new tier.
+4. **Addressing** — which human, which topic, which thread. Implicit today (one mailbox, one user)
+   and must become explicit before process #2 exists.
+
+**Trip-wire 7 is tripped, deliberately, and narrowed to its reason.**
+
+A Telegram bot cannot be asked what it missed: there is no history API, and `getUpdates` is a
+consume-once offset queue. Evidence can therefore *only* arrive by push — precisely what trip-wire
+7 says not to do. The wire is kept, with its reason made explicit: what it protects is not "never
+push", it is **never let silence be ambiguous** — the inability to tell "nothing is watching" from
+"not yet", which stalls a process in the one way nothing downstream notices.
+
+So the push is accepted and the ambiguity is removed instead. The capture path records its own
+liveness, and a finder reading a stale capture **raises** rather than reporting "not yet". That is
+the same answer already given for the Gmail query — an unreachable n8n raises instead of looking
+like "not approved yet" — arrived at by a different route, because this transport leaves no choice.
+
+If that heartbeat is ever absent, ignored, or merely logged, the wire has been tripped for real.
+
+**Build versus buy, checked rather than assumed (2026-12-08).**
+
+- **n8n's human-in-the-loop approval does not fit, and the reason is structural.** Its Wait node
+  "offloads the execution data to the database" and resumes on a per-execution `resumeUrl`: a
+  suspended flow with a resume token, which is the precise thing *Reconciliation, not suspension*
+  was written to avoid. Adopting it would hand this process's in-flight state back to n8n after
+  this tier was built to take it away. It does support Telegram, and that is not enough to change
+  the answer.
+- **Placet** (a self-hostable approval inbox) is callback-shaped rather than suspending, so it
+  avoids n8n's problem — but it keeps its own review store, lists no Telegram channel, and its
+  free-text mode runs through its own web UI. It solves a problem we do not have.
+- **The conclusion is not "build everything".** No off-the-shelf *orchestrator* fits, because they
+  all hold the in-flight state this tier deliberately does not. What is worth taking off the shelf
+  is the mechanical half: a Telegram client library rather than hand-rolled Bot API calls, and a
+  typed-extraction library (Instructor-style post-validation; PydanticAI only if the agent ever
+  needs tools) rather than hand-rolled JSON coaxing — so that *"the model must be able to say I
+  don't understand"* is a schema failure rather than a prompt convention.
+
+**What the agent is not allowed to do.** It emits *operations* — add this line, amend that
+description — never totals and never conclusions. Arithmetic stays in `money.py`, where `Decimal`
+and `AmbiguousAmountError` already refuse to guess. A model returning a number this tier did not
+compute is the version of this that silently mis-invoices, and it would not look wrong.
+
+**Re-runnability is unaffected**, which is worth stating because it looks as though it should not
+be: an interpretation is recorded as a milestone, so a re-run reads the first reading rather than
+asking again. The model is in the path exactly once per fact.
+
+**The honest risk.** `dreamhost_invoice` is still the only process. Every "generic" choice above is
+a guess until process #2 exists — this is ADR 0008's trip-wire 5 wearing a new hat, and the
+capabilities should be built thin enough that being wrong about them is cheap.
+
 ## Consequences
 
 - **Positive:** the saga problem is not solved, it is *avoided*. No resume tokens, no correlation
@@ -1026,6 +1115,13 @@ our request. Sorting by `epoch` renders the process running backwards. There is 
 7. **A signal source starts pushing again.** Any n8n workflow with a trigger that deposits
    evidence for a process to find later re-creates the split loop above, and with it the
    inability to tell "nothing is watching" from "not yet".
+
+   **Tripped deliberately, and narrowed (2026-12-08).** A Telegram bot has no history API and
+   `getUpdates` is consume-once, so a chat channel can only push. See *a conversation is a channel*
+   above. The wire now reads: pushing is allowed where the transport leaves no choice, **provided
+   the capture path records its own liveness and a stale capture raises** instead of reporting
+   "not yet". A push source whose silence cannot be distinguished from absence still trips it —
+   and so does a heartbeat that is merely logged.
 8. **A `when:` guard appears in a definition.** Conditionals are the symptom that some stage's
    absence is not being handled gracefully; the fix is almost always to let it produce nothing
    rather than to skip it. The Christmas-bonus invoice was the case that would have justified one,
@@ -1086,11 +1182,20 @@ our request. Sorting by `epoch` renders the process running backwards. There is 
    values come from for a process whose cycles are not numbered at all.
 7. **Backfill.** The current invoice history exists only as email. Whether past cycles are worth
    reconstructing as process events, or the tier simply starts empty, is unresolved.
-8. **Where extra line items live.** Keeping the n8n Data Table costs nothing and works today, but
-   it is the last reason n8n stays in the process path, and per-cycle tables matched by name fail
-   silently. A Neon table plus an editor in the dashboard module is the target; the interim is a
-   judgement call about how soon the module exists. Either way it is one `collect.extras`
-   implementation, so the choice is reversible.
+8. ~~**Where extra line items live.**~~ **Resolved 2026-12-08: in the approval reply itself.**
+   Neither candidate won — not the n8n Data Table, not a Neon table with a dashboard editor. The
+   mail that approves the draft carries them, as `description | amount` rows under an `Expenses`
+   header, read by `lines.from_reply` from the `thread_replies` the gate's finder records. The
+   reversibility predicted here is what made it cheap: it was one producer swapped for another.
+
+   Two things decided it. The table had to be filled in **before** you had seen the draft, which is
+   backwards; and a second store is a second place to keep in sync, which per-cycle tables matched
+   by name had already failed at silently (`dh_invoice_4_2026` against `dh_invoice_04_2026`). The
+   reply has neither failure mode. `ExtrasSource` is deleted with this — a port whose only
+   implementation was never wired. n8n stays in the process path as a *transport* (Gmail, SMTP,
+   the LLM relay); what leaves is the last place it held process **data**.
+
+   Free text instead of fixed columns is the amendment above, not this.
 9. ~~**Should an extra line item be able to arrive late?**~~ **Resolved 2026-08-15: re-run, never
    amend.** See *Correction is re-running, never amending* above.
 10. ~~**What is the invoice number, actually?**~~ **Resolved 2026-08-15: a per-year sequence**, and
