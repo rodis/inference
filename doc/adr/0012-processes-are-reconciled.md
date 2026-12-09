@@ -1115,6 +1115,36 @@ outcome, and the next pass finds it. The property that disqualified n8n's human-
 suspends and resumes on a held token) is the same property that makes a missing return value
 harmless here.
 
+**DEMONSTRATED 2026-12-09.** A minimal MCP server exposing one write tool
+(`record_conversation_outcome`, stdio, no dependencies) was registered with Hermes on `vm2592`,
+and a conversation driven through Claude Sonnet 5.5 ended by calling it. The write landed — read
+back from the file, not taken from the agent's account of itself:
+
+```json
+{"cycle_key": "dh_invoice_2026_012", "decision": "approved",
+ "operations": [{"action": "add", "description": "Flight to Zurich for board meeting",
+                 "amount": "1714.69"},
+                {"action": "remove", "description": "Taxi"}],
+ "rejected_fields": []}
+```
+
+Cycle key, decision, the amount verbatim, the removal preserved — and **no total**, which the
+agent volunteered a reason for: *"I didn't pass a total, because the reconciler calculates it."*
+The invariant below held because the model respected the contract, not only because the tool
+refused to store one. It also flagged, unasked, that the removal matched nothing in the draft and
+said why it sent it anyway — counterparty behaviour rather than parsing.
+
+**What this does not yet show.** The run was driven from the CLI, not from a webhook. The
+untested half is the specific combination this paragraph worried about: that an agent run *started
+by a webhook* calls the write tool. Upstream documents the webhook trigger; what was unproven was
+the MCP write-back, and that is the half now shown. The remaining risk is smaller and differently
+shaped, and it is still a risk.
+
+Also untested: a conversation that never reaches a decision, context surviving a gateway restart,
+and the `deliver_only` fallback. None of those is a no-go — they are costs to weigh.
+
+**The original wording follows, kept because the reasoning is why the test existed:**
+
 **That contract is inferred, not documented**, and it is the one thing the whole three-party shape
 rests on. Upstream documents MCP tools and documents webhooks; it does not document that an agent
 run started by a webhook reliably calls a write tool, nor how the caller learns it happened. It is
