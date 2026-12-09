@@ -1054,6 +1054,113 @@ asking again. The model is in the path exactly once per fact.
 a guess until process #2 exists — this is ADR 0008's trip-wire 5 wearing a new hat, and the
 capabilities should be built thin enough that being wrong about them is cheap.
 
+### Amendment: the agent is the counterparty, and it is bought rather than built (2026-12-09)
+
+The amendment above was written before two things were settled, and both change what gets built
+rather than why. It stays as it stands — it is the reasoning that was correct with what was known
+on the 8th, and the parts it got right are load-bearing: cadence decides the shape, a conversation
+is its own record, and trip-wire 7 narrows to "never let silence be ambiguous" rather than "never
+push".
+
+**First: the agent is the party the owner talks to, not an interpreter inside an `await`.**
+
+Stated by the owner on 2026-12-09: *"the reconciler and I interact through an agent which I
+interact with over Telegram."* The amendment above assumed two parties and one hop — the
+reconciler posts, the owner replies, and a model parses the reply into typed operations (the
+`extract` capability). That is a parser. The owner's framing is three parties and two hops, and
+the difference has teeth:
+
+- a parser never needs to read state; a counterparty does, because *"why 21 days?"* is a question
+  about recorded milestones;
+- a parser is only reachable while a gate is open; a counterparty is reachable whenever the owner
+  opens the topic;
+- the reconciler may never touch Telegram at all, which makes "a human port with the channel bound
+  at wiring time" the wrong abstraction. There is one counterparty, and it is the agent.
+
+**Second: context has to be recorded, not held.**
+
+The owner's proposal was that the reconciler keeps pushing to Telegram, but *on behalf of* the
+agent, so the agent keeps the context. That is right, with one correction: if the agent's context
+is a long-lived in-memory conversation, a restart loses the thread and the tier has recreated the
+in-flight state trip-wire 3 forbids. The agent must be **stateless between turns** and rebuild its
+picture by reading recorded turns — the same property that makes a reconcile a pure function of
+recorded milestones, applied one layer out.
+
+It also needs splitting by **who initiated**, not by who sends. A stage-initiated message ("here
+is the draft", "here is the PDF") can wait for the hourly pass, because nothing was waiting on it.
+A human-initiated one ("actually make it 1,800") cannot. So: one send path, two callers — and the
+reconciler owning that path is what makes a dead agent degrade to a plain notification rather than
+silence. A process that goes mute because a conversational component crashed is a bad failure; one
+that gets briefly less chatty is not.
+
+**Build versus buy, revisited — and the earlier conclusion was right for the wrong scope.**
+
+The amendment above concluded that no off-the-shelf *orchestrator* fits, because they all hold the
+in-flight state this tier deliberately does not, and that only the mechanical half was worth taking
+off the shelf. That still holds. What it did not consider is that the *conversation component* —
+the thing it proposed to build — also exists off the shelf, and is not an orchestrator: it holds
+no workflow state at all.
+
+[Hermes Agent](https://github.com/NousResearch/hermes-agent) (Nous Research, MIT, self-hosted)
+covers it: a Telegram front end that addresses forum topics by `message_thread_id`, persistent
+memory in files and SQLite, MCP servers as tools, and a webhook platform by which an external
+system starts an agent run that delivers to the chat. The degraded path is not a separate build —
+`deliver_only: true` posts a rendered template verbatim with zero model tokens, on the same route.
+
+**The gap, and why this architecture is what makes it survivable.** A webhook caller receives a
+delivery status, never a structured result; the agent answers in chat. For a request/response
+system that is disqualifying. This tier does not want a return value — it `await`s a recorded
+fact — so the conversation ends by the agent calling an **MCP write tool** that records its
+outcome, and the next pass finds it. The property that disqualified n8n's human-in-the-loop (it
+suspends and resumes on a held token) is the same property that makes a missing return value
+harmless here.
+
+**That contract is inferred, not documented**, and it is the one thing the whole three-party shape
+rests on. Upstream documents MCP tools and documents webhooks; it does not document that an agent
+run started by a webhook reliably calls a write tool, nor how the caller learns it happened. It is
+being tested before anything is built on it (task `hermes-fit-test`), and a no-go means the
+reconciler posts to Telegram directly and the agent loses the context that was the entire point.
+
+**The four capabilities, revised:**
+
+| from the 8th | now |
+| :-- | :-- |
+| a human port, channel bound at wiring time | the counterparty is the agent; Telegram is its interface, not ours |
+| push-evidence ingestion | **mostly dissolves** — the agent receives the replies, not us |
+| structured extraction (`extract`) | **shrinks** — interpretation happens inside the agent |
+| addressing | unchanged, and still required before process #2 |
+
+The second row needs care, because it looks like a trip-wire being retired and is not. **The
+liveness requirement moves; it does not disappear.** If the gateway is down, the conversation never
+resolves and the process waits forever — which is exactly the ambiguity trip-wire 7 narrows to.
+The heartbeat now has to point at the gateway rather than at a capture path we own.
+
+**Where it runs: a VPS, not the cluster.** Two reasons, and the second is the one that generalises.
+The cluster has no persistent storage at all — no StorageClass, no PVC, already on record as why
+the CraftMyPDF n8n node dies on every pod restart — and an agent whose value is remembering things
+does not belong there. And an agent must not depend on what it reports about: on the cluster, a
+cluster failure would take out the problem and the notification about it together. That is the
+second half of the decision that moved the scheduled checks to a VPS.
+
+The host is `vm2592` (4 vCPU, 16 GB, Ceph-backed, idle). Its measured profile carries this
+comfortably — fsync p50 4.66 ms, p99 28 ms, PSI io stall 0.121 % of wall — and the one 23-second
+stall recorded on 2026-10-25 has since been attributed by DreamHost to a broken network card
+rather than to the platform. Installation is an Ansible role behind an AWX job template
+(`infra-automation`, `roles/hermes_agent`), because mutation on this estate happens through named
+verbs or not at all.
+
+**The invariant, restated for three parties.** The agent composes, converses, and proposes
+*operations* — never totals, never conclusions. Arithmetic stays in `money.py`, where `Decimal` and
+`AmbiguousAmountError` already refuse to guess. The reconciler writes milestones; the agent writes
+turns and outcomes; neither writes the other's. The MCP tool must make minting a milestone
+*impossible* rather than merely discouraged, because "the agent was only recording what you
+agreed" is precisely how a two-writer rule erodes.
+
+**What would show this was wrong:** the reconciler starting to trust the agent's recorded outcome
+for *figures* rather than for *decisions*. The moment a number the tier did not compute reaches an
+invoice, the arithmetic has left `money.py` and the agent has stopped being a counterparty and
+become an accountant.
+
 ## Consequences
 
 - **Positive:** the saga problem is not solved, it is *avoided*. No resume tokens, no correlation
@@ -1122,6 +1229,12 @@ capabilities should be built thin enough that being wrong about them is cheap.
    the capture path records its own liveness and a stale capture raises** instead of reporting
    "not yet". A push source whose silence cannot be distinguished from absence still trips it —
    and so does a heartbeat that is merely logged.
+
+   **Moved, not retired (2026-12-09).** With the conversation component bought rather than built,
+   the capture path is not ours at all — the agent receives the replies. The heartbeat therefore
+   points at *its* gateway. The requirement is unchanged and only its subject moved: a gateway
+   that is down means a conversation that never resolves, which is the same silence under a
+   different roof.
 8. **A `when:` guard appears in a definition.** Conditionals are the symptom that some stage's
    absence is not being handled gracefully; the fix is almost always to let it produce nothing
    rather than to skip it. The Christmas-bonus invoice was the case that would have justified one,
