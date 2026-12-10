@@ -1115,6 +1115,55 @@ outcome, and the next pass finds it. The property that disqualified n8n's human-
 suspends and resumes on a held token) is the same property that makes a missing return value
 harmless here.
 
+**DEMONSTRATED 2026-12-09.** A minimal MCP server exposing one write tool
+(`record_conversation_outcome`, stdio, no dependencies) was registered with Hermes on `vm2592`,
+and a conversation driven through Claude Sonnet 5.5 ended by calling it. The write landed — read
+back from the file, not taken from the agent's account of itself:
+
+```json
+{"cycle_key": "dh_invoice_2026_012", "decision": "approved",
+ "operations": [{"action": "add", "description": "Flight to Zurich for board meeting",
+                 "amount": "1714.69"},
+                {"action": "remove", "description": "Taxi"}],
+ "rejected_fields": []}
+```
+
+Cycle key, decision, the amount verbatim, the removal preserved — and **no total**, which the
+agent volunteered a reason for: *"I didn't pass a total, because the reconciler calculates it."*
+The invariant below held because the model respected the contract, not only because the tool
+refused to store one. It also flagged, unasked, that the removal matched nothing in the draft and
+said why it sent it anyway — counterparty behaviour rather than parsing.
+
+**And webhook-triggered, the same day.** A signed POST to a route created with
+`hermes webhook subscribe` returned `202 accepted`, started an agent run, and that run called the
+same tool:
+
+```json
+{"cycle_key": "dh_invoice_2026_013", "decision": "approved",
+ "operations": [{"action": "add", "description": "Train ticket to Bern", "amount": "USD 95.50"}]}
+```
+
+So the exact combination this paragraph worried about — *an agent run started by a webhook calls a
+write tool, and the caller learns about it out of band* — is demonstrated, not inferred. The
+reconciler never needs a return value: it finds the record on its next pass, which is the whole
+reason a missing return value was survivable here.
+
+One documented obstacle did not materialise: the webhook toolset is described upstream as limited
+to `web_search`, `web_extract`, `vision_analyze` and `clarify`, with more requiring a manual
+edit. The MCP tool was reachable from a webhook-started run with no such edit.
+
+**The one defect, and it is the predicted one.** The second run recorded `"amount": "USD 95.50"`
+where the human had said `95.50`. `money.parse_amount` strips `$`, `€` and `£` but not a literal
+`USD`, so that row would raise `AmbiguousAmountError` on its way onto an invoice. The first run
+carried `"1714.69"` cleanly, so it is inconsistent rather than systematic — which is exactly what
+"the MCP tool needs schema validation and retry, not trust" was written to cover. The tool's
+schema must pin the field, not merely describe it.
+
+Also untested: a conversation that never reaches a decision, context surviving a gateway restart,
+and the `deliver_only` fallback. None of those is a no-go — they are costs to weigh.
+
+**The original wording follows, kept because the reasoning is why the test existed:**
+
 **That contract is inferred, not documented**, and it is the one thing the whole three-party shape
 rests on. Upstream documents MCP tools and documents webhooks; it does not document that an agent
 run started by a webhook reliably calls a write tool, nor how the caller learns it happened. It is
