@@ -1210,6 +1210,60 @@ for *figures* rather than for *decisions*. The moment a number the tier did not 
 invoice, the arithmetic has left `money.py` and the agent has stopped being a counterparty and
 become an accountant.
 
+### Amendment: a topic's session ends with the instance it served (2026-12-31)
+
+A Telegram topic is long-lived: one per service, never deleted, spanning every month of the work
+it carries. A Hermes session is keyed on the topic's thread id, so left alone the session is as
+long-lived as the topic, and the agent is handed last month's exchange while it answers about this
+month's. The owner's question (2026-12-29): how is the agent kept from being poisoned by old
+messages?
+
+**The rule: the topic outlives the instance; the session does not.** When one instance of the work
+finishes, the session of the topic that served it is reset, automatically, and the next question
+opens a fresh one.
+
+**What triggers it: the reconciler, as its last step for that instance.** One more POST, to a
+*reset route* for that topic. A plugin of our own on the agent host (`topic-session-reset`,
+`infra-automation` role `hermes_agent`) sees the delivery in Hermes's `pre_gateway_dispatch` hook,
+resets the topic's session through the gateway's own `/new` path, and drops the delivery: no model
+run, nothing posted in the topic. The reconciler still names a route and nothing else; the thread
+id keeps its one copy in the route.
+
+- **"Finished" is read from the record, never from the conversation.** The first user is the
+  cleaning timesheet controller (`aware-reconciler`): the pay topic resets once every recapped
+  month is paid, the hours topic once every day that was asked about has a value.
+- **Once per instance, and "once" is a recorded fact**, written after the POST returns, the same
+  order as every other post. The reset goes out in a pass after the owner's answer was recorded,
+  never in the same pass as a question.
+- **It is at-least-once.** Hermes answers 202 whether or not the plugin acted, so the reconciler
+  cannot see a reset happen. A POST that timed out after Hermes acted is repeated on the next pass
+  and clears whatever was said in between.
+- **Without the plugin the route is silent** (`deliver: log`): a model run whose output goes to the
+  log, nothing in the topic.
+
+This is the 2026-12-09 rule cashed in rather than a new one. Context is recorded, not held, so a
+session is disposable: what the agent needs for the next instance arrives in the next question,
+which is mirrored into the new session.
+
+**What a reset does not do.** It shortens the log the agent is handed each turn. Hermes's memory
+files are shared by every topic and survive it, and `session_search` still reaches the old
+conversations. Protecting what is *recorded* from a confused agent (a reference per process, one
+open process per topic) is a separate direction, set aside and not rejected.
+
+**Accepted cost.** The Hermes install is unpinned and the plugin leans on gateway internals. The
+role checks that the plugin is loaded, not that a reset still works, so one that breaks on an
+upgrade breaks silently. Accepted by the owner because Hermes is never upgraded by hand.
+
+**Seen, and not yet seen.** Proven on the host in a throwaway topic on 2026-12-30: the reset, and
+a mirrored question after it understood with nothing typed in between. Live on 2026-12-31: the
+controller reset the pay topic once and did not repeat it. Not yet seen live: a question landing
+in a reset session and being understood, and any reset of the hours topic, which has had no
+question yet. Never tested: a reset while a turn is running.
+
+**The invoice does not do this yet.** Its closing message lands in General, and resetting General
+is not wanted. Once it has a topic of its own, the reset is one more notify stage after
+`completion_announced` naming a reset route: a stage and a route, no new code.
+
 ## Consequences
 
 - **Positive:** the saga problem is not solved, it is *avoided*. No resume tokens, no correlation
